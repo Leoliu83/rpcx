@@ -61,6 +61,9 @@ type XClient interface {
 	Inform(ctx context.Context, serviceMethod string, args interface{}, reply interface{}) ([]Receipt, error)
 	SendRaw(ctx context.Context, r *protocol.Message) (map[string]string, []byte, error)
 	SendFile(ctx context.Context, fileName string, rateInBytesPerSecond int64, meta map[string]string) error
+	SendFileByOffset(ctx context.Context, fileName string, rateInBytesPerSecond int64, meta map[string]string, breakPoint int64) error
+	SendFileDirectIO(ctx context.Context, fileName string, rateInBytesPerSecond int64, meta map[string]string) error
+	SendFileByOffsetDirectIO(ctx context.Context, fileName string, rateInBytesPerSecond int64, meta map[string]string, breakPoint int64) error
 	DownloadFile(ctx context.Context, requestFileName string, saveTo io.Writer, meta map[string]string) error
 	Stream(ctx context.Context, meta map[string]string) (net.Conn, error)
 	Close() error
@@ -1250,6 +1253,13 @@ check:
 // fileName is the path of local file.
 // rateInBytesPerSecond can limit bandwidth of sending,  0 means does not limit the bandwidth, unit is bytes / second.
 func (c *xClient) SendFile(ctx context.Context, fileName string, rateInBytesPerSecond int64, meta map[string]string) error {
+	return c.SendFileByOffset(ctx, fileName, rateInBytesPerSecond, meta, 0)
+}
+
+// SendFile sends a local file to the server.
+// fileName is the path of local file.
+// rateInBytesPerSecond can limit bandwidth of sending,  0 means does not limit the bandwidth, unit is bytes / second.
+func (c *xClient) SendFileByOffset(ctx context.Context, fileName string, rateInBytesPerSecond int64, meta map[string]string, breakPoint int64) error {
 	file, err := os.Open(fileName)
 	if err != nil {
 		return err
@@ -1294,13 +1304,14 @@ func (c *xClient) SendFile(ctx context.Context, fileName string, rateInBytesPerS
 		tb = ratelimit.NewBucketWithRate(float64(rateInBytesPerSecond), rateInBytesPerSecond)
 	}
 
+	if breakPoint > 0 {
+		file.Seek(breakPoint, 0)
+	}
 	sendBuffer := make([]byte, FileTransferBufferSize)
 loop:
 	for {
 		select {
 		case <-ctx.Done():
-			err = ctx.Err()
-			break loop
 		default:
 			if tb != nil {
 				tb.Wait(FileTransferBufferSize)
