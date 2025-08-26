@@ -1305,7 +1305,7 @@ func (c *xClient) SendFileByOffset(ctx context.Context, fileName string, rateInB
 	}
 
 	if breakPoint > 0 {
-		file.Seek(breakPoint, 0)
+		file.Seek(breakPoint, io.SeekStart)
 	}
 	sendBuffer := make([]byte, FileTransferBufferSize)
 loop:
@@ -1452,4 +1452,28 @@ func (c *xClient) Stream(ctx context.Context, meta map[string]string) (net.Conn,
 	}
 
 	return conn, nil
+}
+
+// GetRecommendedChunkSize 根据文件大小推荐chunk大小
+func GetRecommendedChunkSize(fileSize int64) int {
+	const MB = 1024 * 1024
+	const sectorSize = 4096
+
+	var chunkSize int
+
+	switch {
+	case fileSize <= 10*MB: // ≤10MB: 1MB chunks
+		chunkSize = 1 * MB
+	case fileSize <= 100*MB: // ≤100MB: 4MB chunks
+		chunkSize = 4 * MB
+	case fileSize <= 1024*MB: // ≤1GB: 16MB chunks
+		chunkSize = 16 * MB
+	case fileSize <= 10*1024*MB: // ≤10GB: 64MB chunks
+		chunkSize = 64 * MB
+	default: // >10GB: 128MB chunks
+		chunkSize = 128 * MB
+	}
+
+	// 确保是扇区大小的倍数
+	return ((chunkSize + sectorSize - 1) / sectorSize) * sectorSize
 }

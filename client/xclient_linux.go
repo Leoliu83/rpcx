@@ -6,6 +6,7 @@ package client
 import (
 	"context"
 	"io"
+	"log"
 	"net"
 	"os"
 	"syscall"
@@ -72,17 +73,21 @@ func (c *xClient) SendFileByOffsetDirectIO(ctx context.Context, fileName string,
 	}
 
 	if breakPoint > 0 {
-		file.Seek(breakPoint, 0)
+		file.Seek(breakPoint, io.SeekStart)
 	}
 	// 获取对齐后的 buffer
-	sendBuffer := AllocateAlignedBuffer(FileTransferBufferSize)
+	transferBufferSize := GetRecommendedChunkSize(fi.Size())
+	log.Printf("recommand chunk size is [%d] \n", transferBufferSize)
+	sendBuffer := AllocateAlignedBuffer(transferBufferSize)
+	log.Printf("recommand buffer size is [%d] \n", len(sendBuffer))
+
 loop:
 	for {
 		select {
 		case <-ctx.Done():
 		default:
 			if tb != nil {
-				tb.Wait(FileTransferBufferSize)
+				tb.Wait(int64(transferBufferSize))
 			}
 			n, err := file.Read(sendBuffer)
 			if err != nil {
@@ -112,11 +117,11 @@ loop:
 // AllocateAlignedBuffer 分配对齐的缓冲区
 func AllocateAlignedBuffer(size int) []byte {
 	// 1. 假设 size = 1000
-	const alignment = 4096
+	alignment := 4096
 	// 确保大小是对齐的
 	// 这个公式的作用是向上取整到最近的对齐边界
 	// 2. 对齐数据大小为扇区大小的倍数 4096
-	alignedSize := 4096
+	alignedSize := getSmartAlignment(size)
 	if size%alignment != 0 {
 		alignedSize = ((size + alignment - 1) / alignment) * alignment
 	}
@@ -134,9 +139,25 @@ func AllocateAlignedBuffer(size int) []byte {
 	// &^ 操作清除低12位，实现4096字节对齐
 	// 因为 4,096 的二进制形式是 1,0000,0000,0000，后 12 位全 0
 	// 直接清除后 12 位，就可以实现 "向下取" 4096 的倍数，即 4097 清除 后 12 位后，就变为 4096
-	alignedAddr := (addr + alignment - 1) &^ (alignment - 1) // 对齐地址
-	offset := alignedAddr - addr                             // 偏移量
+	alignedAddr := (addr + uintptr(alignment) - 1) &^ (uintptr(alignment) - 1) // 对齐地址
+	offset := alignedAddr - addr                                               // 偏移量
 	buf = buf[offset : offset+uintptr(alignedSize)]
 
 	return buf
+}
+
+// 根据数据大小智能选择对齐大小
+func getSmartAlignment(dataSize int) int {
+	switch {
+	case dataSize <= 4*1024: // ≤4KB
+		return 4096
+	case dataSize <= 64*1024: // ≤64KB
+		return 64 * 1024
+	case dataSize <= 1024*1024: // ≤1MB
+		return 1024 * 1024
+	case dataSize <= 16*1024*1024: // ≤16MB
+		return 4 * 1024 * 1024
+	default: // >16MB
+		return 4 * 1024 * 1024 // 不超过4MB
+	}
 }
